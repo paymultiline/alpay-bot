@@ -1,5 +1,5 @@
 import http from "node:http";
-import makeWASocket, { Browsers, DisconnectReason } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion } from "@whiskeysockets/baileys";
 import pino from "pino";
 import { sqliteAuth, hapusSesi } from "./auth.js";
 import { handler } from "./handler.js";
@@ -7,15 +7,19 @@ import { handler } from "./handler.js";
 // Opsional: kalau diisi, hanya nomor ini yang bisa meminta kode pairing
 const NOMOR = (process.env.NOMOR || "").replace(/\D/g, "");
 
-let sock, siap = false, tersambung = false;
+let sock, siap = false, tersambung = false, kodeTutup = null;
 
-function mulai() {
+async function mulai() {
   const { state, saveCreds } = sqliteAuth();
   siap = tersambung = false;
+  // WhatsApp menolak versi lama (kode 405), jadi ambil versi web terbaru
+  const { version } = await fetchLatestWaWebVersion();
+  console.log("Versi WhatsApp Web:", version.join("."));
   sock = makeWASocket({
+    version,
     auth: state,
     logger: pino({ level: "silent" }),
-    browser: Browsers.macOS("Chrome"),
+    browser: Browsers.ubuntu("Chrome"),
     markOnlineOnConnect: false
   });
   sock.ev.on("creds.update", saveCreds);
@@ -23,12 +27,14 @@ function mulai() {
     if (qr) siap = true; // socket siap menerima permintaan kode pairing
     if (connection === "open") {
       tersambung = true;
+      kodeTutup = null;
       console.log("WhatsApp tersambung");
     }
     if (connection === "close") {
       tersambung = siap = false;
       const kode = lastDisconnect?.error?.output?.statusCode;
-      console.log("Koneksi tertutup, kode:", kode);
+      kodeTutup = kode ?? null;
+      console.log("Koneksi tertutup, kode:", kode, lastDisconnect?.error?.message);
       if (kode === DisconnectReason.loggedOut) hapusSesi();
       setTimeout(mulai, kode === DisconnectReason.restartRequired ? 0 : 5000);
     }
@@ -52,7 +58,7 @@ http.createServer(async (req, res) => {
     if (u.pathname === "/") return kirim(200, { status: true, bot: "Alpay Bot" });
 
     if (u.pathname === "/status")
-      return kirim(200, { status: true, tersambung, sudahPairing: !!sock.authState.creds.registered });
+      return kirim(200, { status: true, tersambung, sudahPairing: !!sock?.authState.creds.registered, kodeTutup });
 
     if (u.pathname === "/pair") {
       const nomor = (u.searchParams.get("number") || "").replace(/\D/g, "");
@@ -60,10 +66,11 @@ http.createServer(async (req, res) => {
         return kirim(400, { status: false, error: "Pakai kode negara, contoh: 628123456789" });
       if (NOMOR && nomor !== NOMOR)
         return kirim(403, { status: false, error: "Nomor ini tidak diizinkan" });
-      if (sock.authState.creds.registered)
+      if (sock?.authState.creds.registered)
         return kirim(409, { status: false, error: "Sudah tersambung ke nomor lain" });
       if (!siap)
-        return kirim(503, { status: false, error: "Belum siap, coba lagi 5 detik" });
+        return kirim(503, { status: false, error: "Belum siap, coba lagi 5 detik" +
+          (kodeTutup ? ` (kode ${kodeTutup})` : "") });
       const kode = await sock.requestPairingCode(nomor);
       return kirim(200, { status: true, kode });
     }
