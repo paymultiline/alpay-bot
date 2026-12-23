@@ -1,13 +1,15 @@
 import http from "node:http";
-import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, jidNormalizedUser } from "@whiskeysockets/baileys";
 import pino from "pino";
 import { sqliteAuth, hapusSesi } from "./auth.js";
 import { handler } from "./handler.js";
+import { buatStiker } from "./sticker.js";
 
 // Opsional: kalau diisi, hanya nomor ini yang bisa meminta kode pairing
 const NOMOR = (process.env.NOMOR || "").replace(/\D/g, "");
 
 let sock, siap = false, tersambung = false, kodeTutup = null;
+let sibuk = false;
 
 async function mulai() {
   const { state, saveCreds } = sqliteAuth();
@@ -59,6 +61,32 @@ http.createServer(async (req, res) => {
 
     if (u.pathname === "/status")
       return kirim(200, { status: true, tersambung, sudahPairing: !!sock?.authState.creds.registered, kodeTutup });
+
+    // Stiker hanya dikirim ke nomor bot sendiri, jadi tidak bisa dipakai mengirim ke orang lain
+    if (u.pathname === "/sticker" && req.method === "POST") {
+      if (!tersambung) return kirim(503, { status: false, error: "Bot belum terhubung" });
+      if (sibuk) return kirim(429, { status: false, error: "Bot sedang memproses, coba lagi" });
+      sibuk = true;
+      try {
+        const potongan = [];
+        let ukuran = 0;
+        for await (const c of req) {
+          ukuran += c.length;
+          if (ukuran > 30 * 1024 * 1024)
+            return kirim(413, { status: false, error: "Video maksimal 30 MB" });
+          potongan.push(c);
+        }
+        const stiker = await buatStiker(Buffer.concat(potongan));
+        await sock.sendMessage(jidNormalizedUser(sock.user.id), { sticker: stiker, isAnimated: true });
+        return kirim(200, { status: true });
+      } catch (e) {
+        console.error(e);
+        return kirim(422, { status: false, error: e.message.startsWith("Video")
+          ? e.message : "Video tidak bisa diproses" });
+      } finally {
+        sibuk = false;
+      }
+    }
 
     if (u.pathname === "/pair") {
       const nomor = (u.searchParams.get("number") || "").replace(/\D/g, "");
