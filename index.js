@@ -34,8 +34,11 @@ function mulai() {
     }
   });
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
-    for (const m of messages) await handler(sock, m).catch(console.error);
+    for (const m of messages) {
+      // Pesan sendiri bisa masuk sebagai "append", jadi tetap diproses
+      if (type !== "notify" && !m.key.fromMe) continue;
+      await handler(sock, m).catch(console.error);
+    }
   });
 }
 
